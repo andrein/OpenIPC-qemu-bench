@@ -113,6 +113,7 @@ plays the vendor drivers (docs/novatek.md):
     enable, and playing to a wav audiodev;
   - nvt-otp: power-up and ready, a read starting, finishing and reading a
     blank word, the done bit cleared by writing it back;
+  - the reset key on DSI_GPIO 1 reading released (1), also after a reset;
   - nvt-rng, the way nvt-rng.c drives it: the control word out of reset
     and after the driver's init, a fresh non-zero word on every data
     read, the empty registers, TDES_DONE in about one control read in
@@ -3057,6 +3058,19 @@ def test_otp(qt):
     check('efuse_close: not ready again', qt.readl(OTP + 0x30) & 1, 0)
 
 
+RESET_KEY = 0xE0 + 1            # DSI_GPIO 1
+
+
+def test_reset_key(qt):
+    print('reset key (DSI_GPIO 1)')
+    check('released: the pin reads 1', qt.readl(GPIO + 0x1C) >> 1 & 1, 1)
+    qt.writel(WDT + 0x00, WDT_KEY | 0x01)
+    qt.writel(WDT + 0x0C, 1)
+    qt.step(1000)
+    check('and still after a machine reset',
+          qt.readl(GPIO + 0x1C) >> 1 & 1, 1)
+
+
 RNG = 0xF0680000
 
 
@@ -5866,6 +5880,7 @@ def run(args, tmp):
         print('nt98566')
         check('same die, same chip ID', qt.readl(TOP + 0xF0) >> 16, 0x7021)
         check('no card: C_GPIO 9 high', qt.readl(GPIO + 0x00) >> 9 & 1, 1)
+        test_reset_key(qt)
     finally:
         qt.close()
 

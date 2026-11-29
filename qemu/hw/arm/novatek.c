@@ -194,6 +194,12 @@ static const struct {
  * "nvt,nvt_mmc3", SPI 32): its "card" is an eMMC, 8 bits wide here.
  */
 #define NVT_SD_CD_GPIO      9
+/*
+ * DSI_GPIO 1, the reset key of the Reolink E340: active low behind a
+ * pull-up, so it reads 1 released.  Its U-Boot reads it at every boot and
+ * erases the "para" (settings) partition when it reads 0.
+ */
+#define NVT_RESET_KEY_GPIO  (0xE0 + 1)
 
 static const struct {
     hwaddr base;
@@ -1812,6 +1818,7 @@ static void novatek_common_init(MachineState *machine, const NvtSoCConfig *c)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
     sysbus_mmio_map_overlap(SYS_BUS_DEVICE(gpio), 0, NVT_GPIO_BASE, 1);
     sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 0, pic[NVT_IRQ_GPIO]);
+    qemu_set_irq(qdev_get_gpio_in_named(gpio, "in", NVT_RESET_KEY_GPIO), 1);
 
     sysbus_create_simple("nvt-otp", NVT_OTP_BASE, NULL);
     sysbus_create_simple("nvt-rng", NVT_RNG_BASE, NULL);

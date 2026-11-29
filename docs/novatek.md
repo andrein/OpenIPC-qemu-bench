@@ -226,6 +226,14 @@ Three tests cover the timer:
   QOM lines `in`/`out` are numbered by pin, at `/machine/nvt-gpio`. An
   `out` line is the pad driver: the latch while the pin is an output, low
   while it is an input or after a reset.
+- **Reset key.** DSI_GPIO 1 (pin 225) reads 1, a released key behind a
+  pull-up. On the Reolink E340 it is the reset key, active low: the stock
+  U-Boot requests it as `reset_key`, prints `gpio:225 key_val:<level>` and
+  erases the `para` partition, where the firmware keeps its settings, when
+  it reads 0. With the key released, an image made from a camera's flash
+  dump boots with that camera owner's settings and credentials, as the
+  camera itself would. Erase `para` in the image (offset `0x1F80000`, 4 MiB
+  on the E340) to start from factory settings.
 - **UARTs.** 16550 registers at a stride of 4. `nvt_serial.c` adds DMA
   registers at `+0x80`, which read zero here, so the driver stays in PIO.
 
