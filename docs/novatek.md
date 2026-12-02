@@ -232,8 +232,12 @@ Three tests cover the timer:
   erases the `para` partition, where the firmware keeps its settings, when
   it reads 0. With the key released, an image made from a camera's flash
   dump boots with that camera owner's settings and credentials, as the
-  camera itself would. Erase `para` in the image (offset `0x1F80000`, 4 MiB
-  on the E340) to start from factory settings.
+  camera itself would. To start from factory settings, fill `para` in the
+  image with `0xFF`. On the E340 it is the 4 MiB at flash offset
+  `0x1F80000`, which is the same file offset in an image of the data
+  alone. In an image with the OOB every 2 KiB page takes 2112 bytes, so a
+  flash offset or length scales by 2112 / 2048: `para` is the `0x420000`
+  bytes at file offset `0x207C000`, its OOB included.
 - **UARTs.** 16550 registers at a stride of 4. `nvt_serial.c` adds DMA
   registers at `+0x80`, which read zero here, so the driver stays in PIO.
 
