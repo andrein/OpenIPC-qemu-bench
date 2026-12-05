@@ -48,13 +48,14 @@
  * drivers (spinand.c) copy it word for word to and from their buffer.
  *
  * The flash is a generic SPI NOR answering with JEDEC ID "jedec", or, for
- * an image of 128 or 256 MiB, a Winbond W25N01GV / W25N02KV SPI NAND
- * (EF AA 21 / 22: 2 KiB pages, 64 bytes of OOB, 128 KiB blocks) with its
- * on-die ECC enabled and never reporting an error.  A NAND image is the
- * data alone, its OOB then kept in memory as erased, or every page
- * followed by its 64 OOB bytes (2112 bytes a page).  Erases and programs
- * complete at once and are written through to flash-file; block
- * protection (feature A0) is storage only.
+ * an image of 128 or 256 MiB, a SPI NAND with 2 KiB pages and 128 KiB
+ * blocks, its on-die ECC enabled and never reporting an error.  By default
+ * it is a Winbond W25N01GV / W25N02KV (EF AA 21 / 22, 64 bytes of OOB a
+ * page); "jedec" C8 51 xx makes it a GigaDevice GD5F1GQ5UExxG, which has
+ * 128.  A NAND image is the data alone, its OOB then kept in memory as
+ * erased, or every page followed by its OOB (2112 or 2176 bytes a page,
+ * by the part).  Erases and programs complete at once and are written
+ * through to flash-file; block protection (feature A0) is storage only.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -173,8 +174,8 @@ static void nvt_flash_persist(NvtFlashState *s)
         return;
     }
     /* A data-only NAND image: write back the data of each page touched. */
-    for (p = lo / NVT_NAND_RAW; p <= (hi - 1) / NVT_NAND_RAW; p++) {
-        nvt_flash_pwrite(s, s->array + p * NVT_NAND_RAW, NVT_NAND_PAGE,
+    for (p = lo / s->raw; p <= (hi - 1) / s->raw; p++) {
+        nvt_flash_pwrite(s, s->array + p * s->raw, NVT_NAND_PAGE,
                          p * NVT_NAND_PAGE);
     }
 }
@@ -194,9 +195,20 @@ static void nvt_flash_erase(NvtFlashState *s, uint32_t addr, uint32_t len)
 
 /* ---- the SPI NAND -------------------------------------------------- */
 
+/* OOB bytes a page, by the ID's manufacturer and device bytes */
+static uint32_t nand_oob_size(uint32_t jedec)
+{
+    switch (jedec >> 8) {
+    case 0xC851:                            /* GigaDevice GD5F1GQ5UExxG */
+        return 128;
+    default:                                /* Winbond W25N01GV / W25N02KV */
+        return 64;
+    }
+}
+
 static uint8_t *nand_page(NvtFlashState *s, uint32_t row)
 {
-    return s->array + (row % s->pages) * NVT_NAND_RAW;
+    return s->array + (row % s->pages) * s->raw;
 }
 
 static uint8_t nand_get_feature(NvtFlashState *s, uint8_t addr)
@@ -248,26 +260,26 @@ static void nand_deselect(NvtFlashState *s)
         break;
     case 0x13:                              /* PAGE DATA READ */
         if (s->pos > 3) {
-            memcpy(s->cache, nand_page(s, s->addr), NVT_NAND_RAW);
+            memcpy(s->cache, nand_page(s, s->addr), s->raw);
         }
         break;
     case 0x10:                              /* PROGRAM EXECUTE */
         if (s->wel && s->pos > 3) {
             page = nand_page(s, s->addr);
-            for (i = 0; i < NVT_NAND_RAW; i++) {
+            for (i = 0; i < s->raw; i++) {
                 page[i] &= s->cache[i];
             }
             off = page - s->array;
-            nvt_flash_dirty(s, off, NVT_NAND_RAW);
+            nvt_flash_dirty(s, off, s->raw);
         }
         s->wel = false;
         break;
     case 0xD8:                              /* BLOCK ERASE */
         if (s->wel && s->pos > 3) {
             page = nand_page(s, s->addr & ~(NVT_NAND_BLOCK - 1));
-            memset(page, 0xFF, NVT_NAND_BLOCK * NVT_NAND_RAW);
+            memset(page, 0xFF, NVT_NAND_BLOCK * s->raw);
             off = page - s->array;
-            nvt_flash_dirty(s, off, NVT_NAND_BLOCK * NVT_NAND_RAW);
+            nvt_flash_dirty(s, off, NVT_NAND_BLOCK * s->raw);
         }
         s->wel = false;
         break;
@@ -312,7 +324,7 @@ static uint8_t nand_xfer(NvtFlashState *s, uint32_t pos, uint8_t tx)
             return 0xFF;
         }
         col = s->addr++ & 0xFFF;
-        return col < NVT_NAND_RAW ? s->cache[col] : 0xFF;
+        return col < s->raw ? s->cache[col] : 0xFF;
     case 0x02: case 0x32:                   /* PROGRAM DATA LOAD */
         if (pos == 1) {
             memset(s->cache, 0xFF, sizeof(s->cache));
@@ -324,7 +336,7 @@ static uint8_t nand_xfer(NvtFlashState *s, uint32_t pos, uint8_t tx)
             return 0xFF;
         }
         col = s->addr++ & 0xFFF;
-        if (col < NVT_NAND_RAW) {
+        if (col < s->raw) {
             s->cache[col] = tx;
         }
         return 0xFF;
@@ -583,7 +595,7 @@ void nvt_flash_read(NvtFlashState *s, uint32_t off, void *buf, uint32_t len)
     while (len--) {
         a = off++ & (s->size - 1);
         if (s->nand) {
-            a = a / NVT_NAND_PAGE * NVT_NAND_RAW + a % NVT_NAND_PAGE;
+            a = a / NVT_NAND_PAGE * s->raw + a % NVT_NAND_PAGE;
         }
         *p++ = s->array[a];
     }
@@ -767,13 +779,13 @@ static void nvt_flash_data_rd3(NvtFlashState *s, uint32_t cmd, uint32_t len,
     nvt_flash_send_col(s);
     spi_xfer(s, 0);                         /* dummy */
     if (col >= NVT_NAND_PAGE) {
-        /* Up to the page's last OOB byte: at most NVT_NAND_OOB, so
+        /* Up to the page's last OOB byte: at most NVT_NAND_OOB_MAX, so
          * inside the spare SRAM. */
-        if (col >= NVT_NAND_RAW) {
+        if (col >= s->raw) {
             qemu_log_mask(LOG_GUEST_ERROR, "nvt-flash: DATA_RD3 column "
                           "0x%x past the page\n", col);
         }
-        len = col < NVT_NAND_RAW ? MIN(len, NVT_NAND_RAW - col) : 0;
+        len = col < s->raw ? MIN(len, s->raw - col) : 0;
         for (i = 0; i < len; i++) {
             spare[i] = spi_xfer(s, 0);
         }
@@ -1299,8 +1311,8 @@ static bool nvt_flash_geometry(NvtFlashState *s, uint64_t len)
     uint64_t data = len;
 
     s->file_oob = false;
-    if (len % NVT_NAND_RAW == 0) {
-        data = len / NVT_NAND_RAW * NVT_NAND_PAGE;
+    if (len % s->raw == 0) {
+        data = len / s->raw * NVT_NAND_PAGE;
         if (data == 128 * MiB || data == 256 * MiB) {
             s->file_oob = true;
         } else {
@@ -1317,7 +1329,7 @@ static bool nvt_flash_geometry(NvtFlashState *s, uint64_t len)
         s->nand = true;
         s->size = data;
         s->pages = data / NVT_NAND_PAGE;
-        s->array_size = s->pages * NVT_NAND_RAW;
+        s->array_size = s->pages * s->raw;
         return true;
     }
     return false;
@@ -1333,6 +1345,8 @@ static void nvt_flash_realize(DeviceState *dev, Error **errp)
     s->dirty_lo = UINT32_MAX;
     s->dirty_hi = 0;
     s->sr3 = SR3_RESET;     /* non-volatile, so not reset */
+    /* An unset jedec is a W25N, which the image's size picks below. */
+    s->raw = NVT_NAND_PAGE + nand_oob_size(s->jedec);
     if (s->flash_file && *s->flash_file) {
         s->fd = open(s->flash_file, O_RDWR);
         if (s->fd < 0) {
@@ -1350,8 +1364,8 @@ static void nvt_flash_realize(DeviceState *dev, Error **errp)
         if (len < 0 || !nvt_flash_geometry(s, len)) {
             error_setg(errp, "nvt-flash: %s is neither a SPI NOR image (a "
                        "power of two from 1 to 32 MiB) nor a SPI NAND one "
-                       "(128 or 256 MiB, or 2112 bytes a 2 KiB page)",
-                       s->flash_file);
+                       "(128 or 256 MiB, or %u bytes a 2 KiB page)",
+                       s->flash_file, s->raw);
             goto fail;
         }
         error_setg(&s->migration_blocker, "nvt-flash: flash-file %s is "
@@ -1373,7 +1387,7 @@ static void nvt_flash_realize(DeviceState *dev, Error **errp)
     }
     /* A data-only NAND image: each page's data, its OOB left erased. */
     for (p = 0; s->fd >= 0 && s->nand && !s->file_oob && p < s->pages; p++) {
-        if (pread(s->fd, s->array + p * NVT_NAND_RAW, NVT_NAND_PAGE,
+        if (pread(s->fd, s->array + p * s->raw, NVT_NAND_PAGE,
                   (off_t)p * NVT_NAND_PAGE) != NVT_NAND_PAGE) {
             error_setg(errp, "nvt-flash: cannot read %s", s->flash_file);
             goto fail;
@@ -1408,7 +1422,7 @@ fail:
 
 static const VMStateDescription vmstate_nvt_flash = {
     .name = TYPE_NVT_FLASH,
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 1,        /* a NOR's v1 state still loads */
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, NvtFlashState, NVT_FLASH_REGS_SIZE / 4),
@@ -1427,11 +1441,15 @@ static const VMStateDescription vmstate_nvt_flash = {
         VMSTATE_BOOL(selected, NvtFlashState),
         /* array_size is size on a NOR, as v1 sized the buffer */
         VMSTATE_VBUFFER_UINT32(array, NvtFlashState, 1, NULL, array_size),
-        VMSTATE_UINT8_ARRAY_V(cache, NvtFlashState, NVT_NAND_RAW, 2),
+        /* v2 and v3 had a 2112-byte cache; v4 adds the rest at the end */
+        VMSTATE_SUB_ARRAY(cache, NvtFlashState, 0, 2112, 2,
+                          vmstate_info_uint8, uint8_t),
         VMSTATE_UINT8_ARRAY_V(feat, NvtFlashState, 3, 2),
         VMSTATE_UINT8_ARRAY_V(spare, NvtFlashState, NVT_SPARE_SIZE, 2),
         VMSTATE_UINT8_V(sr3, NvtFlashState, 3),
         VMSTATE_UINT8_ARRAY_V(lock, NvtFlashState, NVT_NOR_LOCK_BYTES, 3),
+        VMSTATE_SUB_ARRAY(cache, NvtFlashState, 2112, NVT_NAND_RAW_MAX - 2112,
+                          4, vmstate_info_uint8, uint8_t),
         VMSTATE_END_OF_LIST()
     }
 };

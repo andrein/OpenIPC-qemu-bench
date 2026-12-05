@@ -758,12 +758,19 @@ def test_flash_locks(qt, path):
 
 OP_CMD_STS, OP_SPI_PROG_CMD, OP_DATA_RD3 = 0x0B, 0x15, 0x16
 NAND_MODE = 1 << 19                 # MODULE0.nand_type, spi_flash_type 0
-PAGE, OOB, RAW = 2048, 64, 2112
+PAGE, OOB = 2048, 64                # OOB: what the spare SRAM moves
 NAND_SIZE = 128 << 20
 
+# part: (flash-jedec, READ_ID as the FIFO word, OOB bytes a page)
+NAND_PARTS = {
+    'W25N01GV': (None, 0x0021AAEF, 64),
+    'GD5F1GQ5UExxG': (0xC85100, 0x000051C8, 128),
+}
 
-def make_nand(path, with_oob):
+
+def make_nand(path, with_oob, part_oob=64):
     """A 128 MiB NAND: pages 0..191 numbered, page 5's OOB (if kept) set."""
+    RAW = PAGE + part_oob
     data = bytearray(b'\xff' * NAND_SIZE)
     for p in range(192):
         data[p * PAGE:(p + 1) * PAGE] = (struct.pack('<I', p) * 512)
@@ -773,12 +780,13 @@ def make_nand(path, with_oob):
     raw = bytearray(b'\xff' * (NAND_SIZE // PAGE * RAW))
     for p in range(192):
         raw[p * RAW:p * RAW + PAGE] = data[p * PAGE:(p + 1) * PAGE]
-    raw[5 * RAW + PAGE:6 * RAW] = bytes(range(0x40, 0x80))
+    raw[5 * RAW + PAGE:6 * RAW] = bytes(range(0x40, 0x40 + part_oob))
     open(path, 'wb').write(raw)
 
 
-def nand_page(path, with_oob, p):
+def nand_page(path, with_oob, p, part_oob=64):
     """(data, oob) of page p in the image file."""
+    RAW = PAGE + part_oob
     with open(path, 'rb') as f:
         if with_oob:
             f.seek(p * RAW)
@@ -809,16 +817,18 @@ def nand_feature(qt, addr):
     return qt.readl(FLASH + 0x48) & 0xFF
 
 
-def test_nand(qt, path, with_oob):
-    print('nvt-flash, SPI NAND (%s)' % ('with OOB' if with_oob else
-                                        'data only'))
+def test_nand(qt, path, with_oob, part='W25N01GV'):
+    print('nvt-flash, SPI NAND %s (%s)' % (part, 'with OOB' if with_oob else
+                                           'data only'))
+    _, read_id, part_oob = NAND_PARTS[part]
+
     gic_enable(qt, SPI_FLASH)
     qt.writel(FLASH + 0x44, 1 << 12)
 
     nand_module0(qt, 1)
     flash_op(qt, OP_READ_ID, 0x9F, length=4)
-    check('READ_ID: W25N01GV after the address byte',
-          qt.readl(FLASH + 0x100), 0x0021AAEF)
+    check('READ_ID: %s after the address byte' % part,
+          qt.readl(FLASH + 0x100), read_id)
     check('configuration B0: on-die ECC, buffer mode', nand_feature(qt, 0xB0),
           0x18)
 
@@ -830,13 +840,13 @@ def test_nand(qt, path, with_oob):
     flash_op(qt, OP_CMD_ADDR, 0x1F, row=(0xA0 << 8) | 0x00)
     check('and back to unlocked', nand_feature(qt, 0xA0), 0)
 
-    data, oob = nand_page(path, with_oob, 5)
+    data, oob = nand_page(path, with_oob, 5, part_oob)
     nand_read_page(qt, 5)
     check('DATA_RD3 completes', flash_done(qt), True)
     check('and interrupts', gic_pending(qt, SPI_FLASH), True)
     check('page 5 by DMA', qt.read(0x01000000, PAGE), data)
     check('its OOB in the spare SRAM', qt.read(FLASH + 0x200, OOB),
-          oob or b'\xff' * OOB)
+          oob[:OOB] if oob else b'\xff' * OOB)
     check('status (cmd 5 + 6) in CTRL_STS: ready, no ECC error',
           qt.readl(FLASH + 0x48) & 0xFF, 0)
     qt.writel(FLASH + 0x48, 1 << 12)
@@ -845,7 +855,13 @@ def test_nand(qt, path, with_oob):
     nand_read_page(qt, 5, col=PAGE, length=OOB, dma=False)
     check('a spare-only read completes undrained', flash_done(qt), True)
     check('with the OOB in the spare SRAM', qt.read(FLASH + 0x200, OOB),
-          oob or b'\xff' * OOB)
+          oob[:OOB] if oob else b'\xff' * OOB)
+    if part_oob > OOB:
+        nand_read_page(qt, 5, col=PAGE + OOB, length=part_oob - OOB,
+                       dma=False)
+        check('the OOB past the spare transfer, by its column',
+              qt.read(FLASH + 0x200, part_oob - OOB),
+              oob[OOB:] if oob else b'\xff' * (part_oob - OOB))
 
     # A column past the OOB reads nothing, whatever DATALEN says
     qt.write(FLASH + 0x200, b'\x5a' * 0x80)
@@ -873,9 +889,9 @@ def test_nand(qt, path, with_oob):
     check('with E_FAIL clear and WEL dropped',
           qt.readl(FLASH + 0x48) & 0xFF, 0)
     check('block 1 erased in the file',
-          all(nand_page(path, with_oob, p)[0] == b'\xff' * PAGE
+          all(nand_page(path, with_oob, p, part_oob)[0] == b'\xff' * PAGE
               for p in (64, 100, 127)), True)
-    check('block 2 untouched', nand_page(path, with_oob, 128)[0],
+    check('block 2 untouched', nand_page(path, with_oob, 128, part_oob)[0],
           struct.pack('<I', 128) * 512)
 
     # spinand_program_page: spare SRAM, then SPI_PROG_CMD by DMA
@@ -892,10 +908,12 @@ def test_nand(qt, path, with_oob):
              (0x0F << 24), row=67, length=PAGE, dma=True, write=True)
     check('SPI_PROG_CMD completes', flash_done(qt), True)
     check('with P_FAIL clear', qt.readl(FLASH + 0x48) & 0x08, 0)
-    d, o = nand_page(path, with_oob, 67)
+    d, o = nand_page(path, with_oob, 67, part_oob)
     check('page 67 programmed in the file', d, payload)
     if with_oob:
-        check('its OOB from the spare SRAM', o, spare)
+        check('its OOB from the spare SRAM', o[:OOB], spare)
+        check('the rest of it left erased', o[OOB:],
+              b'\xff' * (part_oob - OOB))
     qt.write(0x01000000, b'\0' * PAGE)
     nand_read_page(qt, 67)
     check('and reads back', qt.read(0x01000000, PAGE), payload)
@@ -903,7 +921,7 @@ def test_nand(qt, path, with_oob):
     # PROGRAM EXECUTE without WEN programs nothing (W25N)
     nand_module0(qt, 3)
     flash_op(qt, OP_CMD_ADDR, 0x10, row=68)
-    check('no program without WEL', nand_page(path, with_oob, 68)[0],
+    check('no program without WEL', nand_page(path, with_oob, 68, part_oob)[0],
           b'\xff' * PAGE)
 
 
@@ -11627,15 +11645,19 @@ def run(args, tmp):
     test_rom_eth(args.qemu, tmp)
     test_loader_models(args.qemu, tmp)
 
-    for with_oob in (False, True):
-        nand = os.path.join(tmp, 'nand.bin')
-        make_nand(nand, with_oob)
-        qt = QTest(args.qemu, 'nt98566,flash-file=' + nand, ['-kernel', stub])
-        try:
-            test_nand(qt, nand, with_oob)
-        finally:
-            qt.close()
-        os.unlink(nand)
+    for part, (jedec, _, part_oob) in NAND_PARTS.items():
+        for with_oob in (False, True):
+            nand = os.path.join(tmp, 'nand.bin')
+            make_nand(nand, with_oob, part_oob)
+            machine = 'nt98566,flash-file=' + nand
+            if jedec:
+                machine += ',flash-jedec=0x%X' % jedec
+            qt = QTest(args.qemu, machine, ['-kernel', stub])
+            try:
+                test_nand(qt, nand, with_oob, part)
+            finally:
+                qt.close()
+            os.unlink(nand)
 
     pcap = os.path.join(tmp, 'eth.pcap')
     qt = QTest(args.qemu, 'nt98562',

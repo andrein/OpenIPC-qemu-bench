@@ -15,10 +15,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(NvtFlashState, NVT_FLASH)
 #define NVT_FLASH_REGS_SIZE 0x300
 #define NVT_FLASH_BUF       0x1000
 
-/* The SPI NAND: 2 KiB pages with 64 bytes of OOB, 64 pages a block. */
+/*
+ * The SPI NAND: 2 KiB pages, 64 pages a block, 64 or 128 bytes of OOB a
+ * page depending on the part.  The controller moves 16 bytes of OOB per
+ * 512 bytes of page through its spare SRAM, so 64 whatever the part.
+ */
 #define NVT_NAND_PAGE       2048
 #define NVT_NAND_OOB        64
-#define NVT_NAND_RAW        (NVT_NAND_PAGE + NVT_NAND_OOB)
+#define NVT_NAND_OOB_MAX    128
+#define NVT_NAND_RAW_MAX    (NVT_NAND_PAGE + NVT_NAND_OOB_MAX)
 #define NVT_NAND_BLOCK      64
 #define NVT_SPARE_SIZE      0x80    /* spare SRAM at +0x200 */
 
@@ -66,7 +71,8 @@ struct NvtFlashState {
     bool nand;
     bool file_oob;              /* flash-file holds the OOB after each page */
     uint32_t pages;
-    uint8_t cache[NVT_NAND_RAW];
+    uint32_t raw;               /* bytes a page: the data, then the OOB */
+    uint8_t cache[NVT_NAND_RAW_MAX];
     uint8_t feat[3];            /* A0 protection, B0 configuration, C0 status */
     uint8_t spare[NVT_SPARE_SIZE];  /* the OOB, byte for byte */
 };

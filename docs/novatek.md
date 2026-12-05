@@ -275,16 +275,19 @@ controller, which `spinand.c` (kernel and U-Boot) switches to NAND mode:
 `MODULE0` bit 19 (`nand_type`) set, bit 20 (`spi_flash_type`) clear. A
 `flash-file` of 128 or 256 MiB makes the flash a Winbond W25N01GV or
 W25N02KV: ID `EF AA 21` / `22`, 2 KiB pages with 64 bytes of OOB, 128 KiB
-blocks, both in the drivers' ID tables. The image is either the data alone,
-with the OOB kept in memory as erased, or every page followed by its OOB
-(2112 bytes a page). The chip is modelled at the SPI byte level. It has a
-2112-byte cache register, PAGE DATA READ (`0x13`), the cache reads
-(`0x03`/`0x0B`/`0x3B`/`0x6B`: column, dummy, data) and the program loads,
-which AND into the page as NAND does. PROGRAM EXECUTE (`0x10`) and BLOCK
-ERASE (`0xD8`) need WEL. The feature registers are GET/SET FEATURE at
-A0/B0/C0. B0 resets to `0x18` (ECC-E, BUF), so the drivers pick on-die
-ECC, and the status never reports an ECC error. Block protection (A0) is
-storage only.
+blocks, both in the drivers' ID tables. `flash-jedec=0xC85100` makes it a
+GigaDevice GD5F1GQ5UExxG (`C8 51`, 128 bytes of OOB a page), the part
+Linux's `gigadevice.c` lists under that ID. Some vendor kernels name it
+GD5F1GQ4UEYIH in their tables. The image is either the data alone, with the
+OOB kept in memory as erased, or every page followed by its OOB (2112 bytes
+a page, 2176 on the GigaDevice part). The chip is modelled at the SPI byte
+level. It has a cache register of one page with its OOB, PAGE DATA READ
+(`0x13`), the cache reads (`0x03`/`0x0B`/`0x3B`/`0x6B`: column, dummy, data)
+and the program loads, which AND into the page as NAND does. PROGRAM EXECUTE
+(`0x10`) and BLOCK ERASE (`0xD8`) need WEL. The feature registers are
+GET/SET FEATURE at A0/B0/C0. B0 resets to `0x18` (ECC-E, BUF), so the
+drivers pick on-die ECC, and the status never reports an ECC error. Block
+protection (A0) is storage only.
 
 In NAND mode the controller changes how some operations go out on the bus,
 which the drivers rely on:
@@ -304,10 +307,13 @@ which the drivers rely on:
   cmd 4 + COMMAND2[7:0].
 
 The spare SRAM holds the OOB byte for byte: the drivers copy it word by word
-to and from their page buffer (`nand_cmd_write_spare_sram`). Sub-page and
-OOB-only writes take the manual-CS path in NOR mode instead (CMD_ADDR,
-WRITE_N, then CMD_ADDR `0x10`). It needs nothing NAND-specific from the
-controller.
+to and from their page buffer (`nand_cmd_write_spare_sram`). A whole-page
+operation moves 16 bytes of OOB per 512 of page (`GET_NAND_SPARE_SIZE`), 64
+on these parts. On a part with 128 bytes of OOB the upper 64 are read only
+by a DATA_RD3 whose column is in them, and a page program leaves them
+erased. Sub-page and OOB-only writes take the manual-CS path in NOR mode
+instead (CMD_ADDR, WRITE_N, then CMD_ADDR `0x10`). It needs nothing
+NAND-specific from the controller.
 
 The OpenIPC nt9856x kernels are built without `CONFIG_MTD_SPINAND`, so the
 NAND is exercised with the vendor firmware: the SDK's 566_NAND
